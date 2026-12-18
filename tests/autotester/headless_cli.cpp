@@ -311,6 +311,7 @@ bool runCommand(const std::string& line)
                 "keydown <name>; keyup <name>; regs; stats; lcd-dma <0|1>; "
                 "line-profile <on|off|save <path>>; line-trace <on <path>|off>; "
                 "pc-profile <on <hex-lo> <hex-hi>|off|save <path>>; "
+                "pc-trace <on [count]|off|save <path>>; "
                 "flash-cycles <n>; quit");
         return true;
     }
@@ -691,6 +692,51 @@ bool runCommand(const std::string& line)
             respond("OK pc-profile off");
         } else {
             respond("ERR usage: pc-profile <on <hex-lo> <hex-hi>|off|save <path>> (save needs on)");
+        }
+        return true;
+    }
+    if (command == "pc-trace") {
+        std::string what;
+        input >> what;
+        if (what == "on") {
+            unsigned long count = 65536;
+            std::string text;
+            if (input >> text) {
+                count = std::strtoul(text.c_str(), nullptr, 0);
+            }
+            if (count < 2 || count > (1ul << 24) || (count & (count - 1))) {
+                respond("ERR usage: pc-trace on [count] (a power of two, 2 to 16777216)");
+                return true;
+            }
+            std::free(cemucore::cpu_pc_trace);
+            cemucore::cpu_pc_trace_len = static_cast<uint32_t>(count);
+            cemucore::cpu_pc_trace_pos = 0;
+            cemucore::cpu_pc_trace = static_cast<uint32_t *>(std::calloc(count, sizeof(uint32_t)));
+            respond(cemucore::cpu_pc_trace ? "OK pc-trace on" : "ERR out of memory");
+        } else if (what == "save" && cemucore::cpu_pc_trace) {
+            std::string path;
+            std::getline(input >> std::ws, path);
+            std::FILE *file = path.empty() ? nullptr : std::fopen(path.c_str(), "wb");
+            if (!file) {
+                respond("ERR cannot write " + path);
+                return true;
+            }
+            /* oldest first */
+            const uint64_t pos = cemucore::cpu_pc_trace_pos;
+            const uint64_t len = cemucore::cpu_pc_trace_len;
+            const uint64_t n = pos < len ? pos : len;
+            bool written = true;
+            for (uint64_t i = pos - n; i < pos && written; i++) {
+                written = std::fwrite(&cemucore::cpu_pc_trace[i & (len - 1)], sizeof(uint32_t), 1, file) == 1;
+            }
+            const bool closed = std::fclose(file) == 0;
+            respond(written && closed ? "OK pc-trace save " + std::to_string(n) : "ERR cannot write " + path);
+        } else if (what == "off") {
+            std::free(cemucore::cpu_pc_trace);
+            cemucore::cpu_pc_trace = nullptr;
+            respond("OK pc-trace off");
+        } else {
+            respond("ERR usage: pc-trace <on [count]|off|save <path>> (save needs on)");
         }
         return true;
     }

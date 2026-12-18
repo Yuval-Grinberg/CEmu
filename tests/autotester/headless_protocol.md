@@ -115,6 +115,11 @@ Supported commands:
   RAM (for example libraries that LibLoad relocated). `pc-profile save <path>`
   writes one 32-bit counter per address (host byte order); `pc-profile off`
   stops counting. Turning it on again starts from zero.
+- `pc-trace on [count]` keeps the start addresses of the last `count`
+  instructions executed (a power of two, 65536 by default) in a ring buffer.
+  `pc-trace save <path>` writes them oldest first as 32-bit addresses (host
+  byte order) and reports how many; `pc-trace off` frees the buffer. Use it to
+  see the path that led to a crash or hang.
 - `flash-cycles <n>` makes every serial flash read cost n cycles without the
   cache; 10 is close to a calculator made before revision M (parallel flash with
   the OS's 9 wait states), to compare a program's speed on older hardware with a

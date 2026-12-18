@@ -116,6 +116,13 @@ extern uint32_t *cpu_pc_profile;
 extern uint32_t cpu_pc_profile_lo, cpu_pc_profile_len;
 void cpu_pc_profile_restart(void);
 
+/* Ring buffer of the start addresses of the last cpu_pc_trace_len (a power of
+ * two) instructions executed, when cpu_pc_trace is not NULL; cpu_pc_trace_pos
+ * counts every instruction recorded, so the newest is at (pos - 1) & (len - 1). */
+extern uint32_t *cpu_pc_trace;
+extern uint32_t cpu_pc_trace_len;
+extern uint64_t cpu_pc_trace_pos;
+
 uint32_t cpu_address_mode(uint32_t address, bool mode);
 void cpu_init(void);
 void cpu_reset(void);

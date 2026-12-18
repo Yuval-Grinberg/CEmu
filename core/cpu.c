@@ -79,6 +79,10 @@ uint32_t cpu_pc_profile_lo, cpu_pc_profile_len;
 static uint32_t cpu_pc_profile_pc = UINT32_MAX;
 static uint64_t cpu_pc_profile_mark;
 
+uint32_t *cpu_pc_trace;
+uint32_t cpu_pc_trace_len;
+uint64_t cpu_pc_trace_pos;
+
 static uint64_t cpu_pc_profile_now(void) {
     return cpu.baseCycles + cpu.cycles - cpu.haltCycles;
 }
@@ -998,8 +1002,13 @@ void cpu_execute(void) {
             goto cpu_execute_bli_continue;
         }
         do {
-            if (unlikely(cpu_pc_profile != NULL) && !cpu.PREFIX && !cpu.SUFFIX) {
-                cpu_pc_profile_step();
+            if (unlikely(cpu_pc_profile != NULL || cpu_pc_trace != NULL) && !cpu.PREFIX && !cpu.SUFFIX) {
+                if (cpu_pc_profile) {
+                    cpu_pc_profile_step();
+                }
+                if (cpu_pc_trace) {
+                    cpu_pc_trace[cpu_pc_trace_pos++ & (cpu_pc_trace_len - 1)] = cpu.registers.PC;
+                }
             }
             /* fetch opcode */
             context.opcode = cpu_fetch_byte();

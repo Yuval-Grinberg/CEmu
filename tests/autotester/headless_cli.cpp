@@ -330,6 +330,7 @@ bool runCommand(const std::string& line)
                 "peek <hex-address> [count]; poke <hex-address> <hex-bytes>; "
                 "keydown <name>; keyup <name>; regs; stats; lcd-dma <0|1>; "
                 "line-profile <on|off|save <path>>; line-trace <on <path>|off>; "
+                "pc-profile <on <hex-lo> <hex-hi>|off|save <path>>; "
                 "flash-cycles <n>; quit");
         return true;
     }
@@ -512,7 +513,8 @@ bool runCommand(const std::string& line)
         std::getline(input >> std::ws, token);
         std::fprintf(stderr, "[mark %s]\n", token.c_str());
         std::fflush(stderr);
-        respond("OK mark " + token);
+        respond("OK mark " + token + " cycles=" +
+                std::to_string(static_cast<unsigned long long>(cemucore::cpu.baseCycles + cemucore::cpu.cycles)));
         return true;
     }
     if (command == "usb-status") {
@@ -667,6 +669,48 @@ bool runCommand(const std::string& line)
             respond("OK line-profile off");
         } else {
             respond("ERR usage: line-profile <on|off|save <path>> (save needs on)");
+        }
+        return true;
+    }
+    if (command == "pc-profile") {
+        std::string what;
+        input >> what;
+        if (what == "on") {
+            std::string lo_text, hi_text;
+            unsigned long lo = 0, hi = 0;
+            char *end_lo = nullptr, *end_hi = nullptr;
+            if (input >> lo_text >> hi_text) {
+                lo = std::strtoul(lo_text.c_str(), &end_lo, 16);
+                hi = std::strtoul(hi_text.c_str(), &end_hi, 16);
+            }
+            if (!end_lo || *end_lo || !end_hi || *end_hi || hi <= lo || hi > 0x1000000) {
+                respond("ERR usage: pc-profile on <hex-lo> <hex-hi> (hi > lo, at most 1000000)");
+                return true;
+            }
+            std::free(cemucore::cpu_pc_profile);
+            cemucore::cpu_pc_profile_lo = static_cast<uint32_t>(lo);
+            cemucore::cpu_pc_profile_len = static_cast<uint32_t>(hi - lo);
+            cemucore::cpu_pc_profile = static_cast<uint32_t *>(std::calloc(hi - lo, sizeof(uint32_t)));
+            cemucore::cpu_pc_profile_restart();
+            respond(cemucore::cpu_pc_profile ? "OK pc-profile on" : "ERR out of memory");
+        } else if (what == "save" && cemucore::cpu_pc_profile) {
+            std::string path;
+            std::getline(input >> std::ws, path);
+            std::FILE *file = path.empty() ? nullptr : std::fopen(path.c_str(), "wb");
+            if (!file) {
+                respond("ERR cannot write " + path);
+            } else {
+                const size_t counters = cemucore::cpu_pc_profile_len;
+                const bool written = std::fwrite(cemucore::cpu_pc_profile, sizeof(uint32_t), counters, file) == counters;
+                const bool closed = std::fclose(file) == 0;
+                respond(written && closed ? "OK pc-profile save" : "ERR cannot write " + path);
+            }
+        } else if (what == "off") {
+            std::free(cemucore::cpu_pc_profile);
+            cemucore::cpu_pc_profile = nullptr;
+            respond("OK pc-profile off");
+        } else {
+            respond("ERR usage: pc-profile <on <hex-lo> <hex-hi>|off|save <path>> (save needs on)");
         }
         return true;
     }

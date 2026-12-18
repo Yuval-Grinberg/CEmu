@@ -74,6 +74,30 @@ uint32_t cpu_address_mode(uint32_t address, bool mode) {
     }
     return (cpu.registers.MBASE << 16) | (address & 0xFFFF);
 }
+uint32_t *cpu_pc_profile;
+uint32_t cpu_pc_profile_lo, cpu_pc_profile_len;
+static uint32_t cpu_pc_profile_pc = UINT32_MAX;
+static uint64_t cpu_pc_profile_mark;
+
+static uint64_t cpu_pc_profile_now(void) {
+    return cpu.baseCycles + cpu.cycles - cpu.haltCycles;
+}
+
+void cpu_pc_profile_restart(void) {
+    cpu_pc_profile_pc = UINT32_MAX;
+    cpu_pc_profile_mark = cpu_pc_profile_now();
+}
+
+static void cpu_pc_profile_step(void) {
+    uint64_t now = cpu_pc_profile_now();
+    uint32_t offset = cpu_pc_profile_pc - cpu_pc_profile_lo;
+    if (offset < cpu_pc_profile_len) {
+        cpu_pc_profile[offset] += (uint32_t)(now - cpu_pc_profile_mark);
+    }
+    cpu_pc_profile_pc = cpu.registers.PC;
+    cpu_pc_profile_mark = now;
+}
+
 static void cpu_prefetch(uint32_t address, bool mode) {
     cpu.ADL = mode;
     REG_WRITE_EX(PC, cpu.registers.PC, cpu_address_mode(address, mode));
@@ -974,6 +998,9 @@ void cpu_execute(void) {
             goto cpu_execute_bli_continue;
         }
         do {
+            if (unlikely(cpu_pc_profile != NULL) && !cpu.PREFIX && !cpu.SUFFIX) {
+                cpu_pc_profile_step();
+            }
             /* fetch opcode */
             context.opcode = cpu_fetch_byte();
             r->R += 2;

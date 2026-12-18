@@ -107,6 +107,15 @@ typedef struct eZ80cpu {
 
 extern eZ80cpu_t cpu;
 
+/* Cycle profile by instruction address: when cpu_pc_profile is not NULL, the
+ * non-halted cycles from the start of each instruction to the start of the next
+ * are added to cpu_pc_profile[address - cpu_pc_profile_lo] for addresses in
+ * [cpu_pc_profile_lo, cpu_pc_profile_lo + cpu_pc_profile_len). Cycles spent
+ * entering an interrupt are charged to the instruction it interrupted. */
+extern uint32_t *cpu_pc_profile;
+extern uint32_t cpu_pc_profile_lo, cpu_pc_profile_len;
+void cpu_pc_profile_restart(void);
+
 uint32_t cpu_address_mode(uint32_t address, bool mode);
 void cpu_init(void);
 void cpu_reset(void);

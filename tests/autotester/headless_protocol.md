@@ -68,7 +68,10 @@ Supported commands:
 - `mark <token>` writes `[mark <token>]` to standard error, then replies. All
   console output produced before the command (for example the calculator's
   `dbg_printf`) comes before the mark, so a client that reads standard error
-  up to the mark has seen every line up to that point in emulated time.
+  up to the mark has seen every line up to that point in emulated time. The
+  reply, `OK mark <token> cycles=<n>`, gives the CPU cycle count since power-on
+  (the same count as `stats`), so the client can tell when in emulated time
+  those lines were written.
 - `usb-status` reports the USB controller's OTG control/status, port
   status/control, USB command and status, device address and frame index
   registers in hex.
@@ -104,6 +107,14 @@ Supported commands:
   closes the file. Starting or stopping a trace reports an error if the previous
   trace could not be written. The process also exits with an error if it cannot
   finish an active trace at shutdown.
+- `pc-profile on <hex-lo> <hex-hi>` counts, for each address in [lo, hi), the
+  CPU cycles spent in instructions that start there: the non-halted cycles from
+  the start of an instruction to the start of the next, so memory wait states,
+  LCD DMA stalls and the cost of entering an interrupt are included. Halted
+  cycles are not. Unlike `line-profile`, it works for code anywhere, including
+  RAM (for example libraries that LibLoad relocated). `pc-profile save <path>`
+  writes one 32-bit counter per address (host byte order); `pc-profile off`
+  stops counting. Turning it on again starts from zero.
 - `flash-cycles <n>` makes every serial flash read cost n cycles without the
   cache; 10 is close to a calculator made before revision M (parallel flash with
   the OS's 9 wait states), to compare a program's speed on older hardware with a

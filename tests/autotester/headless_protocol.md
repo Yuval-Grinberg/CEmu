@@ -65,6 +65,10 @@ Supported commands:
   `core/usb/bridge.md`), `usb msd IMAGE` (mass storage on a disk image),
   `usb dusb send:FILE...` (a computer sending variables) or
   `usb physical VID:PID`.
+- `mark <token>` writes `[mark <token>]` to standard error, then replies. All
+  console output produced before the command (for example the calculator's
+  `dbg_printf`) comes before the mark, so a client that reads standard error
+  up to the mark has seen every line up to that point in emulated time.
 - `usb-status` reports the USB controller's OTG control/status, port
   status/control, USB command and status, device address and frame index
   registers in hex.

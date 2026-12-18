@@ -325,7 +325,8 @@ bool runCommand(const std::string& line)
                 "key <name> [hold-ms]; keys <sequence>; launch-asm <program-name>; "
                 "screenshot <bmp-path>; screen-hash; save-state <path>; "
                 "send-file [ram|archive|auto] <path>; "
-                "usb <VID:PID|bus#address|disconnect>; reset; status; "
+                "usb <VID:PID|bus#address|disconnect|bridge HOST:PORT|msd IMAGE|dusb FILE...>; "
+                "usb-status; reset; status; "
                 "peek <hex-address> [count]; poke <hex-address> <hex-bytes>; "
                 "keydown <name>; keyup <name>; regs; stats; lcd-dma <0|1>; "
                 "line-profile <on|off|save <path>>; line-trace <on <path>|off>; "
@@ -472,13 +473,29 @@ bool runCommand(const std::string& line)
         std::string selector;
         std::getline(input >> std::ws, selector);
         if (selector.empty()) {
-            respond("ERR usage: usb <VID:PID|bus#address|disconnect>");
+            respond("ERR usage: usb <VID:PID|bus#address|disconnect|bridge HOST:PORT [args...]|msd IMAGE|dusb FILE...>");
             return true;
         }
 
+        std::vector<std::string> words;
+        {
+            std::istringstream split(selector);
+            std::string word;
+            while (split >> word) {
+                words.push_back(word);
+            }
+        }
         int error;
         if (selector == "disconnect") {
             error = cemucore::usb_plug_device(0, nullptr, nullptr, nullptr);
+        } else if (words[0] == "bridge" || words[0] == "msd" || words[0] == "dusb" ||
+                   words[0] == "physical") {
+            std::vector<const char *> arguments;
+            for (const std::string &word : words) {
+                arguments.push_back(word.c_str());
+            }
+            error = cemucore::usb_plug_device(static_cast<int>(arguments.size()), arguments.data(),
+                                              nullptr, nullptr);
         } else {
             const char *arguments[] = { "physical", selector.c_str() };
             error = cemucore::usb_plug_device(2, arguments, nullptr, nullptr);
@@ -488,6 +505,19 @@ bool runCommand(const std::string& line)
         } else {
             respond("OK usb " + selector);
         }
+        return true;
+    }
+    if (command == "usb-status") {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "OK usb-status otgcsr=%08X portsc=%08X usbcmd=%08X usbsts=%08X devaddr=%02X frindex=%04X",
+                      static_cast<unsigned>(cemucore::usb.regs.otgcsr),
+                      static_cast<unsigned>(cemucore::usb.regs.hcor.portsc[0]),
+                      static_cast<unsigned>(cemucore::usb.regs.hcor.usbcmd),
+                      static_cast<unsigned>(cemucore::usb.regs.hcor.usbsts),
+                      static_cast<unsigned>(cemucore::usb.regs.dev_addr),
+                      static_cast<unsigned>(cemucore::usb.regs.hcor.frindex));
+        respond(buf);
         return true;
     }
     if (command == "reset") {

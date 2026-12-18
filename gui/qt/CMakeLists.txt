@@ -105,6 +105,7 @@ set(CEmu_Sources
     ../../core/spi.c ../../core/spi.h
     ../../core/timers.c ../../core/timers.h
     ../../core/uart.c ../../core/uart.h
+    ../../core/usb/bridge.c
     ../../core/usb/device.h
     ../../core/usb/disconnected.c
     ../../core/usb/dusb.c

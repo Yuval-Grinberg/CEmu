@@ -1343,6 +1343,8 @@ int usb_plug_device(int argc, const char *const *argv,
         device = usb_physical_device;
     } else if (!strcasecmp(argv[0], "msd")) {
         device = usb_msd_device;
+    } else if (!strcasecmp(argv[0], "bridge")) {
+        device = usb_bridge_device;
     } else {
         return ENOEXEC;
     }

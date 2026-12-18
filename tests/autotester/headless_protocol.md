@@ -60,6 +60,14 @@ Supported commands:
   destination defaults to `auto`.
 - `usb <VID:PID|bus#address|disconnect>` attaches a physical USB device to the
   emulated host controller, or disconnects the current USB peer.
+- `usb <backend> [args...]` plugs one of the emulated peers instead:
+  `usb bridge HOST:PORT [args...]` (an external peer over TCP, see
+  `core/usb/bridge.md`), `usb msd IMAGE` (mass storage on a disk image),
+  `usb dusb send:FILE...` (a computer sending variables) or
+  `usb physical VID:PID`.
+- `usb-status` reports the USB controller's OTG control/status, port
+  status/control, USB command and status, device address and frame index
+  registers in hex.
 - `reset` resets the emulated calculator.
 - `status` reports the device, ASIC revision, Python flag, and run rate.
 - `peek <hex-address> [count]` returns `count` bytes (1 to 4096, default 1) read

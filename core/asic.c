@@ -142,8 +142,11 @@ void asic_init(void) {
     cpu_init();
     sched_init();
 
-    /* Seed the numbers */
-    srand(time(NULL));
+    /* Seed the numbers. CEMU_SEED fixes the seed, for reproducible runs. */
+    {
+        const char *seed = getenv("CEMU_SEED");
+        srand(seed && *seed ? (unsigned)strtoul(seed, NULL, 0) : (unsigned)time(NULL));
+    }
     bus_init_rand(rand(), rand(), rand());
 
     plug_devices();

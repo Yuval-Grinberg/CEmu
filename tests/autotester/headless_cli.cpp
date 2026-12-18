@@ -326,7 +326,7 @@ bool runCommand(const std::string& line)
                 "screenshot <bmp-path>; screen-hash; save-state <path>; "
                 "send-file [ram|archive|auto] <path>; "
                 "usb <VID:PID|bus#address|disconnect|bridge HOST:PORT|msd IMAGE|dusb FILE...>; "
-                "usb-status; reset; status; "
+                "usb-status; mark <token>; reset; status; "
                 "peek <hex-address> [count]; poke <hex-address> <hex-bytes>; "
                 "keydown <name>; keyup <name>; regs; stats; lcd-dma <0|1>; "
                 "line-profile <on|off|save <path>>; line-trace <on <path>|off>; "
@@ -505,6 +505,14 @@ bool runCommand(const std::string& line)
         } else {
             respond("OK usb " + selector);
         }
+        return true;
+    }
+    if (command == "mark") {
+        std::string token;
+        std::getline(input >> std::ws, token);
+        std::fprintf(stderr, "[mark %s]\n", token.c_str());
+        std::fflush(stderr);
+        respond("OK mark " + token);
         return true;
     }
     if (command == "usb-status") {

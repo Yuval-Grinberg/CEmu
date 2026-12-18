@@ -10,6 +10,7 @@
  */
 
 #include "device.h"
+#include "usb.h"
 
 #include "../defines.h"
 #include "../emu.h"
@@ -152,6 +153,8 @@ static size_t bridge_encode(bridge_context_t *context, const usb_event_t *event)
     uint8_t init_args[BRIDGE_MAX_PAYLOAD];
 
     memset(h, 0, BRIDGE_HEADER_SIZE);
+    /* When the peer was asked, as the controller's frame index sees it. */
+    put16(h + 14, (uint16_t)(usb.regs.hcor.frindex & 0x3FFF));
     flags |= event->host ? BRIDGE_FLAG_HOST : 0;
     flags |= event->deferred ? BRIDGE_FLAG_DEFERRED : 0;
     flags |= event->supports_hnp ? BRIDGE_FLAG_SUPPORTS_HNP : 0;

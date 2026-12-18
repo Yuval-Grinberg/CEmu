@@ -54,7 +54,7 @@ a 20-byte header and an optional payload.
 | 11 | u8 | transfer type (`usb_transfer_type_t`) |
 | 12 | u8 | direction, 1 = IN (device to host) |
 | 13 | u8 | timer mode (`usb_timer_mode_t`) |
-| 14 | u16 | reserved, 0 |
+| 14 | u16 | emulator to peer: the host controller's frame index (FRINDEX, 14 bits, in 125 µs microframes; bits 13-3 are the frame number) when the event was sent. Peer to emulator: ignored, send 0 |
 | 16 | u32 | timer microseconds, or the argument count for `INIT` |
 | 20 | … | payload |
 

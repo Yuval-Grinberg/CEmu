@@ -133,6 +133,7 @@ typedef struct usb_traversal_state {
     int32_t fake_recl_head : 14;
     uint32_t fake_iter_cap : 14;
     uint32_t bit_times_remaining;
+    usb_qtd_t out_rollback; // qh overlay before gathering OUT data
 } usb_traversal_state_t;
 
 static void usb_set_bits(uint32_t *reg, uint32_t bits, bool val) {
@@ -884,6 +885,12 @@ static int usb_dispatch_event(usb_traversal_state_t *state) {
                             }
                             if (transfer->direction) {
                                 state->bit_times_remaining -= usb_compute_packet_bit_times(length);
+                            } else if (transfer->status != USB_TRANSFER_COMPLETED) {
+                                // An OUT transaction that was not acknowledged moved no data, so the
+                                // overlay keeps the offset and byte count it had before the gather.
+                                state->qh.overlay.length = state->out_rollback.length;
+                                state->qh.overlay.page = state->out_rollback.page;
+                                state->qh.overlay.bufs[0].off = state->out_rollback.bufs[0].off;
                             }
                             switch (transfer->status) {
                                 case USB_TRANSFER_COMPLETED:
@@ -1101,6 +1108,7 @@ static void usb_qh_execute(usb_traversal_state_t *state) {
             state->qh.overlay.alt.nak_cnt--;
         }
         state->dirty = true;
+        state->out_rollback = state->qh.overlay;
         uint32_t length = sizeof(usb.buffer);
         if (state->qh.overlay.pid > 1 + state->qh.c ||
             usb_qtd_gather(usb.buffer, &state->qh.overlay, &length)) {

@@ -87,7 +87,7 @@ bool debug_basic_breakpoint_set(const char program[9], uint16_t begin, uint16_t 
 void debug_basic_breakpoint_clear_program(const char program[9]);
 void debug_basic_breakpoint_clear_all(void);
 
-typedef struct debug_hit_counter_snapshot {
+typedef struct debug_hit_counter_entry {
     uint32_t address;
     uint64_t count;
 } debug_hit_counter_snapshot_t;

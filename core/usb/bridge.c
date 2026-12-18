@@ -207,7 +207,6 @@ static size_t bridge_encode(bridge_context_t *context, const usb_event_t *event)
     h[1] = flags;
     h[2] = event->speed;
     h[3] = BRIDGE_VERSION;
-    put16(h + 14, 0);
     if (payload_len) {
         memmove(context->frame + BRIDGE_HEADER_SIZE, payload, payload_len);
     }

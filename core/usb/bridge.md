@@ -32,6 +32,30 @@ The reply is the backend's answer: what a built-in backend would leave in
   `TIMER` event when it expires.
 * `DESTROY`: reply `NO_EVENT`. The connection is then closed.
 
+### Peer as host (the calculator is a device)
+
+The peer sets the host flag in its `INIT` reply, then drives the bus:
+
+* Reply `POWER`, then `RESET`, from `TIMER` callbacks, as a host powers and
+  resets a port.
+* Start each transaction from a `TIMER` callback (or as the reply to a
+  `NO_EVENT`), never as the reply to the calculator's previous action: a real
+  host does not send a new SETUP while the device is still finishing the last
+  one.
+* **Control:** a `TRANSFER_REQUEST` on endpoint 0 with type `SETUP` and an
+  8-byte buffer raises CXSETUP. OUT data follows as a control `TRANSFER_REQUEST`
+  with the data, which lands in the CX FIFO and raises CXOUT; a length of 0 is
+  the status stage and raises CXEND. The calculator's answer arrives as an
+  event: a `TRANSFER_REQUEST` with a buffer when it starts IN data DMA (reply
+  `TRANSFER_RESPONSE`), a `TRANSFER_RESPONSE` of length 0 when it writes
+  CXFIN, or a `TRANSFER_RESPONSE` with status `STALLED` when it writes CXSTALL.
+* **Bulk and interrupt:** an OUT `TRANSFER_REQUEST` with data fills the
+  endpoint's FIFO and raises its OUT (or short packet) interrupt; length 0 is
+  a zero-length packet. IN data is pushed by the calculator: it arrives as a
+  `TRANSFER_REQUEST` with a buffer when the calculator starts the DMA, and the
+  peer replies `TRANSFER_RESPONSE`. A request to an endpoint the calculator
+  has halted is answered at once with `TRANSFER_RESPONSE` status `STALLED`.
+
 If the connection breaks or a frame is malformed, the backend returns an error,
 and CEmu unplugs the device.
 

@@ -151,6 +151,17 @@ static bool usb_update_status_change(uint32_t *reg, uint32_t status, uint32_t ch
     return changed;
 }
 
+/* "IN FIFO empty" is a level: it stays asserted while the FIFO is empty
+ * (the Linux FOTG210 driver masks it whenever it has nothing to send).
+ * Re-assert it after the device clears or unmasks it. */
+static void usb_in_fifo_level(void) {
+    for (uint8_t fifo = 0; fifo < 4; ++fifo) {
+        if (usb.regs.cxfifo & CXFIFO_FIFOE(fifo) && !(usb_in_pending & 1U << fifo)) {
+            usb.regs.gisr1 |= GISR1_IN_FIFO(fifo);
+        }
+    }
+}
+
 static void usb_update(void) {
     intrpt_set(INT_USB, (usb.regs.isr =
                          ( (usb.regs.gisr = (usb.regs.gisr2 & ~usb.regs.gimr2 ? GISR_GRP2 : 0) |
@@ -747,15 +758,29 @@ static int usb_dispatch_event(usb_traversal_state_t *state) {
                             memcpy(usb.ep0_data, transfer->buffer, sizeof(usb.ep0_data));
                             usb.ep0_idx = 0;
                             usb_grp0_int(GISR0_CXSETUP);
-                        } else if (transfer->length < CONTROL_MPS) {
-                            usb.regs.cxfifo = CXFIFO_SET_BYTES(usb.regs.cxfifo, transfer->length);
+                        } else if (!transfer->length) {
                             usb_grp0_int(GISR0_CXEND);
                         } else {
-                            usb.regs.cxfifo = CXFIFO_SET_BYTES(usb.regs.cxfifo, CONTROL_MPS);
-                            usb.regs.cxfifo |= CXFIFO_CXFIFOF;
+                            // An OUT data packet waits in the CX FIFO for the device to read it.
+                            uint32_t length = transfer->length < CONTROL_MPS ? transfer->length : CONTROL_MPS;
+                            usb.regs.cxfifo = CXFIFO_SET_BYTES(usb.regs.cxfifo, length);
+                            usb.regs.cxfifo &= ~CXFIFO_CXFIFOE;
+                            if (length == CONTROL_MPS) {
+                                usb.regs.cxfifo |= CXFIFO_CXFIFOF;
+                            }
+                            usb_grp0_int(GISR0_CXOUT);
                         }
                     } else if (--endpoint < 8) {
-                        if (transfer->length) {
+                        if ((transfer->direction ? usb.regs.iep : usb.regs.oep)[endpoint] & IEP_STALL) {
+                            // A halted endpoint answers every token with STALL.
+                            usb.event.type = USB_TRANSFER_RESPONSE_EVENT;
+                            transfer->status = USB_TRANSFER_STALLED;
+                            transfer->length = 0;
+                            continue;
+                        }
+                        if (transfer->direction) {
+                            // IN data is pushed by the device's DMA; nothing to do.
+                        } else if (transfer->length) {
                             uint8_t fifo = EPMAP_GET_OUT(usb.regs.epmap[endpoint]);
                             transfer->max_pkt_size =
                                 EP_MAXPS((transfer->direction ? usb.regs.iep : usb.regs.oep)[endpoint]);
@@ -1453,12 +1478,17 @@ uint8_t usb_status(void) {
         (usb.regs.otgcsr & OTGCSR_DEV_B ? 0x40 : 0);
 }
 
-static uint8_t usb_ep0_idx_update(void) {
-    if (usb.regs.dma_fifo & DMAFIFO_CX) {
+/* The setup packet is read through a 4-byte port (0x1D0-0x1D3). Each byte
+ * lane alternates between the packet's two words on its own: TI-OS reads
+ * 0,1,2,3,0,1,2,3 and usbdrvce reads 3,3,2,2,1,1,0,0, and both get the
+ * packet in order. Bit n of ep0_idx is the word that lane n returns next. */
+static uint8_t usb_ep0_read(uint8_t lane, bool peek) {
+    uint8_t word = usb.ep0_idx >> lane & 1;
+    if (!peek && usb.regs.dma_fifo & DMAFIFO_CX) {
         usb.regs.gisr0 &= ~GISR0_CXSETUP;
-        return usb.ep0_idx++;
+        usb.ep0_idx ^= 1 << lane;
     }
-    return usb.ep0_idx;
+    return usb.ep0_data[word << 2 | lane];
 }
 
 static uint8_t usb_read(uint16_t pio, bool peek) {
@@ -1472,7 +1502,7 @@ static uint8_t usb_read(uint16_t pio, bool peek) {
             value = read8(usb.regWords[pio >> 2], (pio & 3) << 3);
         }
     } else if (pio < (peek ? 0x1d8 : 0x1d4)) {
-        value = usb.ep0_data[peek ? (usb.ep0_idx & 4) ^ (pio & 7) : (usb_ep0_idx_update() & 4) | (pio & 3)];
+        value = peek && pio & 4 ? usb.ep0_data[pio & 7] : usb_ep0_read(pio & 3, peek);
     }
     //if (pio != 0x082 && pio != 0x10C && pio != 0x10D && pio != 0x10E)
     //    gui_console_printf("%06x: 3%03hx -> %02hhx\n", cpu.registers.PC, pio, value);
@@ -1654,6 +1684,22 @@ static void usb_write(uint16_t pio, uint8_t value, bool poke) {
             write8(usb.regs.rsvd5[0],              bit_offset, value &        0x3F >> bit_offset); // W mask (V)
             break;
         case 0x120 >> 2: // CX FIFO Register
+            if (usb.event.host && value & CXFIFO_CXSTALL >> bit_offset) {
+                // The device stalls the control transfer: tell the host.
+                usb.regs.gisr0 &= ~GISR0_CXEND;
+                usb.event.type = USB_TRANSFER_RESPONSE_EVENT;
+                usb_transfer_info_t *transfer = &usb.event.info.transfer;
+                transfer->buffer = usb.buffer;
+                transfer->length = 0;
+                transfer->max_pkt_size = CONTROL_MPS;
+                transfer->status = USB_TRANSFER_STALLED;
+                transfer->address = DEVADDR_ADDR(usb.regs.dev_addr);
+                transfer->endpoint = 0;
+                transfer->type = USB_CONTROL_TRANSFER;
+                transfer->direction = usb.ep0_data[0] >> 7;
+                usb_dispatch_event(NULL);
+                break;
+            }
             if (value & CXFIFO_CXFIN >> bit_offset) {
                 usb.regs.gisr0 &= ~GISR0_CXEND;
                 // Status Stage
@@ -1682,6 +1728,7 @@ static void usb_write(uint16_t pio, uint8_t value, bool poke) {
         case 0x138 >> 2: // Group Interrupt Mask Register 1
             old = usb.regs.gimr1;
             write8(usb.regs.gimr1,                 bit_offset, value & GIMR1_MASK >> bit_offset); // W mask (V)
+            usb_in_fifo_level();
             if (usb.event.host && usb.event.deferred &&
                 (old & ~usb.regs.gimr1 & 0xFF)) {
                 usb.event.type = USB_TIMER_EVENT;
@@ -1699,6 +1746,7 @@ static void usb_write(uint16_t pio, uint8_t value, bool poke) {
             break;
         case 0x148 >> 2: // Group Interrupt Status Register 1
             usb.regs.gisr1 &= ~((uint32_t)value << bit_offset & GIMR1_MASK);                      // WC mask (V)
+            usb_in_fifo_level();
             break;
         case 0x14C >> 2: // Group Interrupt Status Register 2
             usb.regs.gisr2 &= ~((uint32_t)value << bit_offset & GIMR2_MASK);                      // WC mask (V) [const mask]
@@ -1803,7 +1851,7 @@ static void usb_write(uint16_t pio, uint8_t value, bool poke) {
             break;
         case 0x1D0 >> 2: // EP0 Data Register
             if (!poke) {
-                usb_ep0_idx_update();
+                usb_ep0_read(pio & 3, false);  // a write moves the lane on, like a read
             }
             break;
     }

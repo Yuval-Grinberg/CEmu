@@ -324,7 +324,7 @@ bool runCommand(const std::string& line)
         respond("OK commands: run <ms>; run-realtime <ms>; "
                 "key <name> [hold-ms]; keys <sequence>; launch-asm <program-name>; "
                 "screenshot <bmp-path>; screen-hash; save-state <path>; "
-                "send-file [ram|archive|auto] <path>; "
+                "send-file [ram|archive|auto] <path>; receive-file <name> <path>; "
                 "usb <VID:PID|bus#address|disconnect|bridge HOST:PORT|msd IMAGE|dusb FILE...>; "
                 "usb-status; mark <token>; reset; status; "
                 "peek <hex-address> [count]; poke <hex-address> <hex-bytes>; "
@@ -434,6 +434,36 @@ bool runCommand(const std::string& line)
         char hash[16];
         std::snprintf(hash, sizeof(hash), "%08X", screenHash());
         respond(std::string("OK screen-hash ") + hash);
+        return true;
+    }
+    if (command == "receive-file") {
+        // Writes the calculator variable named <name> (as the VAT shows it,
+        // for example an AppVar "UTLOG") to <path> as a TI file.
+        std::string name;
+        std::string path;
+        input >> name;
+        std::getline(input >> std::ws, path);
+        if (name.empty() || path.empty()) {
+            respond("ERR usage: receive-file <name> <path>");
+            return true;
+        }
+        cemucore::calc_var_t var;
+        bool found = false;
+        cemucore::vat_search_init(&var);
+        while (cemucore::vat_search_next(&var)) {
+            if ((var.named || var.size > 2) &&
+                name == cemucore::calc_var_name_to_utf8(var.name, var.namelen, var.named)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            respond("ERR variable not found: " + name);
+        } else if (cemucore::emu_receive_variable(path.c_str(), &var, 1) != cemucore::LINK_GOOD) {
+            respond("ERR failed to receive " + name);
+        } else {
+            respond("OK receive-file " + name + " " + path);
+        }
         return true;
     }
     if (command == "send-file") {

@@ -63,6 +63,9 @@ Supported commands:
 - `save-state <path>` writes a CEmu `.ce` state.
 - `send-file [ram|archive|auto] <path>` transfers a calculator file. The
   destination defaults to `auto`.
+- `receive-file <name> <path>` writes the calculator variable `name` (its VAT
+  name, for example the AppVar `UTLOG`) to `path` as a TI file, the reverse of
+  `send-file`. Replies `ERR variable not found` when there is none.
 - `usb <VID:PID|bus#address|disconnect>` attaches a physical USB device to the
   emulated host controller, or disconnects the current USB peer.
 - `usb <backend> [args...]` plugs one of the emulated peers instead:

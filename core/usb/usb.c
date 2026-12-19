@@ -132,8 +132,11 @@ typedef struct usb_traversal_state {
     bool fake_recl : 1;
     int32_t fake_recl_head : 14;
     uint32_t fake_iter_cap : 14;
-    uint32_t bit_times_remaining;
+    uint32_t bit_times_remaining; // bus time left in this (micro)frame
     usb_qtd_t out_rollback; // qh overlay before gathering OUT data
+    bool capped : 1;        // this transaction moves only part of the qtd...
+    uint32_t cap_length;    // ...this many bytes of it...
+    uint32_t full_length;   // ...of these
 } usb_traversal_state_t;
 
 static void usb_set_bits(uint32_t *reg, uint32_t bits, bool val) {
@@ -415,9 +418,59 @@ static void usb_host_sys_err(void) {
     gui_console_printf("[USB] Warning: Fatal host controller error!\n");
 }
 
-static uint32_t usb_compute_packet_bit_times(uint32_t byte_count) {
-    // TODO: should take transfer type/speed into account
-    return 76 + 88 + 67 + 88 + 67 + byte_count * 8 * 7 / 6 + 721 + 48;
+/* Bus time, in bit times of the root port's bus, of `packets` transactions
+ * carrying `bytes` of payload in all, to an endpoint of speed `eps` (QH
+ * encoding: 0 full, 1 low, 2 high). Each transaction costs its payload plus
+ * the protocol overhead of USB 2.0 Tables 5-1 to 5-10 (sync, PID, token,
+ * CRC, handshake, inter-packet delay): full speed 13 bytes (isochronous 9),
+ * low speed 19, high speed 55 (isochronous 38). These reproduce the tables'
+ * "max transactions per frame", for example 19 full-speed bulk packets of
+ * 64 bytes (Table 5-9). A low-speed bit on a full-speed bus lasts 8
+ * full-speed bit times. */
+static uint32_t usb_bus_bit_times(uint32_t bytes, uint32_t packets, uint8_t eps, bool isoc) {
+    uint32_t overhead, scale = 1;
+    if (eps == 2) {
+        overhead = isoc ? 38 : 55;
+    } else if (eps == 1) {
+        overhead = 19;
+        if (OTGCSR_SPD(usb.regs.otgcsr) != OTGCSR_SPD(OTGCSR_SPD_LOW)) {
+            scale = 8;
+        }
+    } else {
+        overhead = isoc ? 9 : 13;
+    }
+    return (bytes + packets * overhead) * 8 * scale;
+}
+
+/* Packets a transfer of `bytes` takes at `mps` bytes each (at least one). */
+static uint32_t usb_packets(uint32_t bytes, uint32_t mps) {
+    return bytes && mps ? (bytes + mps - 1) / mps : 1;
+}
+
+static uint32_t usb_packet_bit_times(uint32_t bytes, uint32_t mps, uint8_t eps, bool isoc) {
+    return usb_bus_bit_times(bytes, usb_packets(bytes, mps), eps, isoc);
+}
+
+/* Spend bus time; a frame can be overrun by the transaction that ends it. */
+static void usb_spend(usb_traversal_state_t *state, uint32_t bit_times) {
+    state->bit_times_remaining = state->bit_times_remaining > bit_times
+        ? state->bit_times_remaining - bit_times : 0;
+}
+
+/* The (micro)frame's bus time at the root port's speed. The periodic and
+ * the asynchronous schedule share it, periodic first, as in EHCI 4.4: the
+ * controller itself reserves nothing; the 90 % (80 % at high speed) limit
+ * on periodic traffic (USB 2.0 5.6.4) binds the host software that builds
+ * the schedule. */
+static uint32_t usb_frame_bit_times(void) {
+    switch (OTGCSR_SPD(usb.regs.otgcsr)) {
+        case OTGCSR_SPD(OTGCSR_SPD_HIGH):
+            return UINT32_C(480) * 1000u * 1000u / 8000u;
+        case OTGCSR_SPD(OTGCSR_SPD_LOW):
+            return UINT32_C(1500) * 1000u / 1000u;
+        default:
+            return UINT32_C(12) * 1000u * 1000u / 1000u;
+    }
 }
 
 static void usb_write_back_qtd(usb_qh_t *qh) {
@@ -862,7 +915,7 @@ static int usb_dispatch_event(usb_traversal_state_t *state) {
                                 break;
                             }
                             if (transfer->direction) {
-                                state->bit_times_remaining -= usb_compute_packet_bit_times(length);
+                                usb_spend(state, usb_bus_bit_times(length, 1, 2, true));
                             }
                             switch (transfer->status) {
                                 case USB_TRANSFER_COMPLETED:
@@ -909,13 +962,39 @@ static int usb_dispatch_event(usb_traversal_state_t *state) {
                                 gui_console_printf("[USB] Error: Transfer failed with status %d\n", transfer->status);
                             }
                             if (transfer->direction) {
-                                state->bit_times_remaining -= usb_compute_packet_bit_times(length);
+                                usb_spend(state, usb_packet_bit_times(length, state->qh.max_pkt_size,
+                                                                      state->qh.eps, false));
                             } else if (transfer->status != USB_TRANSFER_COMPLETED) {
                                 // An OUT transaction that was not acknowledged moved no data, so the
                                 // overlay keeps the offset and byte count it had before the gather.
                                 state->qh.overlay.length = state->out_rollback.length;
                                 state->qh.overlay.page = state->out_rollback.page;
                                 state->qh.overlay.bufs[0].off = state->out_rollback.bufs[0].off;
+                                state->capped = false;
+                            }
+                            if (transfer->status == USB_TRANSFER_COMPLETED && state->capped &&
+                                (transfer->direction ? length == state->cap_length
+                                                     : !state->qh.overlay.length)) {
+                                // The frame had room for only part of the qtd, and that part
+                                // went through whole: the rest waits for the next frames.
+                                if (transfer->direction && usb_qtd_scatter(&state->qh.overlay,
+                                                                           transfer->buffer, &length)) {
+                                    state->qh.overlay.missed = true;
+                                    usb_qh_halted(&state->qh);
+                                    break;
+                                }
+                                state->qh.overlay.length = state->full_length - state->cap_length;
+                                if (usb_packets(state->cap_length, state->qh.max_pkt_size) & 1) {
+                                    state->qh.overlay.dt = !state->qh.overlay.dt;
+                                }
+                                state->capped = false;
+                                break;
+                            }
+                            if (state->capped) {
+                                // A short packet or an error ended the qtd within the part
+                                // this frame moved: what remains includes the part not tried.
+                                state->qh.overlay.length += state->full_length - state->cap_length;
+                                state->capped = false;
                             }
                             switch (transfer->status) {
                                 case USB_TRANSFER_COMPLETED:
@@ -955,7 +1034,7 @@ static int usb_dispatch_event(usb_traversal_state_t *state) {
                                 break;
                             }
                             if (transfer->direction) {
-                                state->bit_times_remaining -= usb_compute_packet_bit_times(length);
+                                usb_spend(state, usb_bus_bit_times(length, 1, 0, true));
                             }
                             switch (transfer->status) {
                                 case USB_TRANSFER_COMPLETED:
@@ -1023,7 +1102,7 @@ static void usb_itd_execute(usb_traversal_state_t *state) {
     if (!xact->active) {
         return;
     }
-    uint32_t max_bit_times = usb_compute_packet_bit_times(state->itd.bufs[1].max_pkt_size);
+    uint32_t max_bit_times = usb_bus_bit_times(state->itd.bufs[1].max_pkt_size, 1, 2, true);
     for (uint8_t iTDTransactionCounter = state->itd.bufs[2].mult;
          iTDTransactionCounter && xact->active && state->bit_times_remaining >= max_bit_times;
          --iTDTransactionCounter) {
@@ -1045,7 +1124,7 @@ static void usb_itd_execute(usb_traversal_state_t *state) {
         usb.event.info.transfer.type = USB_ISOCHRONOUS_TRANSFER;
         usb.event.info.transfer.direction = state->itd.bufs[1].io;
         if (!usb.event.info.transfer.direction) {
-            state->bit_times_remaining -= max_bit_times;
+            usb_spend(state, max_bit_times);
         }
         usb.event.pending = false;
         usb_dispatch_event(state);
@@ -1053,7 +1132,7 @@ static void usb_itd_execute(usb_traversal_state_t *state) {
             state->itd = itd_before;
             state->dirty = dirty_before;
             if (usb.event.info.transfer.direction) {
-                state->bit_times_remaining -= max_bit_times;
+                usb_spend(state, max_bit_times);
             }
             return;
         }
@@ -1064,7 +1143,7 @@ static void usb_sitd_execute(usb_traversal_state_t *state) {
     if (!state->sitd.active) {
         return;
     }
-    uint32_t max_bit_times = usb_compute_packet_bit_times(state->sitd.length);
+    uint32_t max_bit_times = usb_bus_bit_times(state->sitd.length, 1, 0, true);
     if (state->bit_times_remaining < max_bit_times) {
         return;
     }
@@ -1086,7 +1165,7 @@ static void usb_sitd_execute(usb_traversal_state_t *state) {
     usb.event.info.transfer.type = USB_ISOCHRONOUS_TRANSFER;
     usb.event.info.transfer.direction = state->sitd.io;
     if (!usb.event.info.transfer.direction) {
-        state->bit_times_remaining -= max_bit_times;
+        usb_spend(state, max_bit_times);
     }
     usb.event.pending = false;
     usb_dispatch_event(state);
@@ -1094,7 +1173,7 @@ static void usb_sitd_execute(usb_traversal_state_t *state) {
         state->sitd = sitd_before;
         state->dirty = dirty_before;
         if (usb.event.info.transfer.direction) {
-            state->bit_times_remaining -= max_bit_times;
+            usb_spend(state, max_bit_times);
         }
     }
 }
@@ -1119,7 +1198,8 @@ static void usb_qh_execute(usb_traversal_state_t *state) {
         }
     }
     // Transfer Type Independent Pre-operations
-    uint32_t max_bit_times = usb_compute_packet_bit_times(state->qh.max_pkt_size);
+    uint32_t mps = state->qh.max_pkt_size;
+    uint32_t max_bit_times = usb_bus_bit_times(mps, 1, state->qh.eps, false);
     for (uint8_t qHTransactionCounter = state->qh.mult;
          qHTransactionCounter && state->qh.overlay.active && state->bit_times_remaining >= max_bit_times;
          --qHTransactionCounter) {
@@ -1134,6 +1214,20 @@ static void usb_qh_execute(usb_traversal_state_t *state) {
         }
         state->dirty = true;
         state->out_rollback = state->qh.overlay;
+        // The bridge moves a whole qtd in one event; the bus moves packets. Give the
+        // event only the packets this frame has room for: one for an interrupt
+        // endpoint (one transaction per (micro)frame), as many as fit for bulk and
+        // control. The rest of the qtd stays active (see the response).
+        state->capped = false;
+        if (mps && state->qh.overlay.length > mps) {
+            uint32_t room = state->qh.s_mask ? 1 : state->bit_times_remaining / max_bit_times;
+            if (state->qh.overlay.length > room * mps) {
+                state->capped = true;
+                state->full_length = state->qh.overlay.length;
+                state->cap_length = room * mps;
+                state->qh.overlay.length = state->cap_length;
+            }
+        }
         uint32_t length = sizeof(usb.buffer);
         if (state->qh.overlay.pid > 1 + state->qh.c ||
             usb_qtd_gather(usb.buffer, &state->qh.overlay, &length)) {
@@ -1154,15 +1248,17 @@ static void usb_qh_execute(usb_traversal_state_t *state) {
                         : state->qh.s_mask ? USB_INTERRUPT_TRANSFER : USB_BULK_TRANSFER;
         usb.event.info.transfer.direction = state->qh.overlay.pid & 1;
         if (!usb.event.info.transfer.direction) {
-            state->bit_times_remaining -= usb_compute_packet_bit_times(usb.event.info.transfer.length);
+            usb_spend(state, usb_packet_bit_times(usb.event.info.transfer.length, mps,
+                                                  state->qh.eps, false));
         }
         usb.event.pending = false;
         usb_dispatch_event(state);
         if (usb.event.pending) {
             state->qh = qh_before;
             state->dirty = dirty_before;
+            state->capped = false;
             if (usb.event.info.transfer.direction) {
-                state->bit_times_remaining -= max_bit_times;
+                usb_spend(state, usb_bus_bit_times(0, 1, state->qh.eps, false)); // token + NAK
             }
             return;
         }
@@ -1208,21 +1304,6 @@ static void usb_schedule_traverse(usb_traversal_state_t *state) {
     state->fake_recl_head = -1;
     state->fake_iter_cap = 1 << 10;
     usb.regs.hcor.usbsts |= USBSTS_RECLAMATION;
-    /* Budget one 1 ms frame, or one 125 us microframe at high speed. */
-    switch (usb.event.speed) {
-        case USB_FULL_SPEED:
-            state->bit_times_remaining = UINT64_C(12) * 1000u * 1000u / 1000u;
-            break;
-        case USB_LOW_SPEED:
-            state->bit_times_remaining = UINT64_C(1500) * 1000u / 1000u;
-            break;
-        case USB_HIGH_SPEED:
-            state->bit_times_remaining = UINT64_C(480) * 1000u * 1000u / 8000u;
-            break;
-        case USB_SUPER_SPEED:
-            state->bit_times_remaining = UINT64_C(5) * 1000u * 1000u * 1000u / 8000u;
-            break;
-    }
     while (!state->link.term) {
         if (!--state->fake_iter_cap) {
             static bool warned = false;
@@ -1432,6 +1513,8 @@ static void usb_event(enum sched_item_id event) {
             high_speed = usb.regs.otgcsr & OTGCSR_SPD_HIGH;
             if (usb.regs.hcor.usbcmd & USBCMD_RUN) {
                 usb_traversal_state_t state;
+                state.bit_times_remaining = usb_frame_bit_times();
+                state.capped = false;
                 usb.regs.hcor.frindex += high_speed ? 1 : 8;
                 usb.regs.hcor.frindex &= (1 << 14) - 1;
                 uint32_t frame = usb.regs.hcor.frindex >> 3 &

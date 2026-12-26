@@ -18,6 +18,9 @@
 
 usb_state_t usb;
 static uint8_t usb_in_pending;
+/* The host took a control IN packet and the device has not answered yet, with
+ * another packet, CXFIN or CXSTALL. */
+static bool usb_cx_in_ready;
 static bool usb_role_switch_pending;
 static bool usb_a_role_switch_pending;
 static bool usb_role_restore_pending;
@@ -163,6 +166,12 @@ static void usb_in_fifo_level(void) {
             usb.regs.gisr1 |= GISR1_IN_FIFO(fifo);
         }
     }
+}
+
+/* So is "control IN": the Linux driver never clears it, it only answers. */
+static void usb_cx_in_level(bool ready) {
+    usb_cx_in_ready = ready;
+    usb_set_bits(&usb.regs.gisr0, GISR0_CXIN, ready);
 }
 
 static void usb_update(void) {
@@ -376,6 +385,7 @@ static void usb_hnp_a_to_host(void) {
 
 static void usb_reset_peer_state(void) {
     usb_in_pending = 0;
+    usb_cx_in_ready = false;
     usb_role_switch_pending = false;
     usb_a_role_switch_pending = false;
     usb_role_restore_pending = false;
@@ -810,6 +820,7 @@ static int usb_dispatch_event(usb_traversal_state_t *state) {
                             usb.regs.cxfifo |= CXFIFO_CXFIFOE;
                             memcpy(usb.ep0_data, transfer->buffer, sizeof(usb.ep0_data));
                             usb.ep0_idx = 0;
+                            usb_cx_in_level(false);
                             usb_grp0_int(GISR0_CXSETUP);
                         } else if (!transfer->length) {
                             usb_grp0_int(GISR0_CXEND);
@@ -902,6 +913,12 @@ static int usb_dispatch_event(usb_traversal_state_t *state) {
                         if (transfer->length) {
                             usb_grp2_int(transfer->status == USB_TRANSFER_COMPLETED
                                 ? GISR2_DMAFIN : GISR2_DMAERR);
+                            if (!transfer->endpoint && transfer->direction &&
+                                transfer->status == USB_TRANSFER_COMPLETED) {
+                                // The host took the packet: room for the next one.
+                                usb_cx_in_level(true);
+                                usb_update();
+                            }
                         }
                     }
                 } else if (state) {
@@ -1769,6 +1786,7 @@ static void usb_write(uint16_t pio, uint8_t value, bool poke) {
         case 0x120 >> 2: // CX FIFO Register
             if (usb.event.host && value & CXFIFO_CXSTALL >> bit_offset) {
                 // The device stalls the control transfer: tell the host.
+                usb_cx_in_level(false);
                 usb.regs.gisr0 &= ~GISR0_CXEND;
                 usb.event.type = USB_TRANSFER_RESPONSE_EVENT;
                 usb_transfer_info_t *transfer = &usb.event.info.transfer;
@@ -1784,6 +1802,7 @@ static void usb_write(uint16_t pio, uint8_t value, bool poke) {
                 break;
             }
             if (value & CXFIFO_CXFIN >> bit_offset) {
+                usb_cx_in_level(false);
                 usb.regs.gisr0 &= ~GISR0_CXEND;
                 // Status Stage
                 usb.event.type = USB_TRANSFER_RESPONSE_EVENT;
@@ -1826,6 +1845,7 @@ static void usb_write(uint16_t pio, uint8_t value, bool poke) {
             break;
         case 0x144 >> 2: // Group Interrupt Status Register 0
             usb.regs.gisr0 &= ~((uint32_t)value << bit_offset & GIMR0_MASK);                      // WC mask (V)
+            usb_cx_in_level(usb_cx_in_ready);
             break;
         case 0x148 >> 2: // Group Interrupt Status Register 1
             usb.regs.gisr1 &= ~((uint32_t)value << bit_offset & GIMR1_MASK);                      // WC mask (V)
@@ -1882,6 +1902,12 @@ static void usb_write(uint16_t pio, uint8_t value, bool poke) {
                     transfer->max_pkt_size = CONTROL_MPS;
                     transfer->endpoint = 0;
                     transfer->type = USB_CONTROL_TRANSFER;
+                    usb_cx_in_level(false);
+                    if (transfer->direction && transfer->length > CONTROL_MPS) {
+                        // The CX FIFO holds one packet: on a calculator the host
+                        // gets only the first 64 bytes of a longer DMA.
+                        transfer->length = CONTROL_MPS;
+                    }
                     usb.regs.cxfifo = CXFIFO_SET_BYTES(usb.regs.cxfifo, 0);
                     usb.regs.cxfifo |= CXFIFO_CXFIFOE;
                     usb.regs.cxfifo &= ~CXFIFO_CXFIFOF;

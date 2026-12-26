@@ -47,8 +47,10 @@ The peer sets the host flag in its `INIT` reply, then drives the bus:
   with the data, which lands in the CX FIFO and raises CXOUT; a length of 0 is
   the status stage and raises CXEND. The calculator's answer arrives as an
   event: a `TRANSFER_REQUEST` with a buffer when it starts IN data DMA (reply
-  `TRANSFER_RESPONSE`), a `TRANSFER_RESPONSE` of length 0 when it writes
+  `TRANSFER_RESPONSE`, which raises CXIN until the calculator answers), a `TRANSFER_RESPONSE` of length 0 when it writes
   CXFIN, or a `TRANSFER_RESPONSE` with status `STALLED` when it writes CXSTALL.
+  An IN data DMA carries at most one 64-byte packet: the bytes past 64 are
+  dropped, as the host of a real calculator never sees them.
 * **Bulk and interrupt:** an OUT `TRANSFER_REQUEST` with data fills the
   endpoint's FIFO and raises its OUT (or short packet) interrupt; length 0 is
   a zero-length packet. IN data is pushed by the calculator: it arrives as a
